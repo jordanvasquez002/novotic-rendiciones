@@ -20,7 +20,7 @@ label{display:block;font-size:14px;margin:0 0 12px;color:var(--mut)}
 input,select,textarea{display:block;width:100%;margin-top:4px;padding:11px;font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:9px}
 .btn{font:inherit;font-weight:600;border:1px solid var(--ac);background:var(--ac);color:var(--actx);border-radius:9px;padding:12px 16px;min-height:46px;width:100%;margin-bottom:10px;cursor:pointer}
 .btn.sec{background:transparent;color:var(--ac)}.btn.bad{background:transparent;color:var(--bad);border-color:var(--bad)}
-.link+.link{margin-left:20px}
+.link:not(:last-child){margin-right:20px}
 .link{background:none;border:0;color:var(--ac);font:inherit;padding:10px 0;cursor:pointer}
 button:disabled{opacity:.5}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -35,7 +35,7 @@ button:disabled{opacity:.5}
 </style>
 </head>
 <body>
-<header><h1>NOVOTIC Rendiciones</h1><button class="link" id="salir" hidden>Salir</button></header>
+<header><h1>NOVOTIC Rendiciones</h1><nav><button class="link" id="equipo" hidden>Equipo</button><button class="link" id="salir" hidden>Salir</button></nav></header>
 <div id="msg" role="alert"></div>
 <main id="app">Cargando…</main>
 <input id="cam" type="file" accept="image/*" hidden>
@@ -55,6 +55,8 @@ let sb,yo,actual;
 function error(e){
   const m=e?.message||String(e||'');
   $('#msg').textContent=!m?'':/Invalid login/i.test(m)?'Correo o clave incorrectos.'
+    :/banned/i.test(m)?'Tu cuenta está desactivada. Habla con quien administra el equipo.'
+    :/different from the old/i.test(m)?'La clave nueva debe ser distinta de la temporal.'
     :/row-level security/i.test(m)?'No tienes permiso para hacer este cambio.'
     :/bucket not found/i.test(m)?'Falta ejecutar en Supabase el SQL de las fotos.'
     :/fetch|network/i.test(m)?'No hay conexión. Intenta de nuevo.':'Error: '+m;
@@ -67,7 +69,7 @@ async function accion(btn,fn){
 }
 
 function login(){
-  $('#salir').hidden=true;
+  $('#salir').hidden=$('#equipo').hidden=true;
   app.innerHTML=`<h2>Iniciar sesión</h2><form id="f">
   <label>Correo<input name="email" type="email" autocomplete="username" required></label>
   <label>Clave<input name="password" type="password" autocomplete="current-password" required></label>
@@ -79,16 +81,31 @@ async function inicio(){
   const {data:{session}}=await sb.auth.getSession();
   if(!session)return login();
   yo=await q(sb.from('profiles').select('*').eq('id',session.user.id).maybeSingle());
-  $('#salir').hidden=false;
+  $('#salir').hidden=false;$('#equipo').hidden=!yo?.manages_team;
   if(!yo){app.innerHTML='<p>Tu usuario no tiene perfil en la empresa. Pide al administrador que lo cree.</p>';return}
+  if(session.user.user_metadata?.temporal)return cambiarClave(true);
   await lista();
+}
+function cambiarClave(primera){
+  app.innerHTML=`${primera?'':'<button class="link" id="v">← Volver</button>'}<h2>${primera?'Crea tu clave':'Cambiar clave'}</h2>
+  ${primera?'<p>Entraste con una clave temporal. Elige una que solo tú conozcas.</p>':''}<form id="f">
+  <label>Clave nueva (mínimo 8 caracteres)<input name="a" type="password" autocomplete="new-password" minlength="8" required></label>
+  <label>Repite la clave<input name="b" type="password" autocomplete="new-password" minlength="8" required></label>
+  <button class="btn">Guardar clave</button></form>`;
+  if(!primera)$('#v').onclick=()=>accion(null,lista);
+  $('#f').onsubmit=ev=>{ev.preventDefault();const f=ev.target.elements;accion(ev.submitter,async()=>{
+    if(f.a.value!==f.b.value)throw new Error('Las claves no coinciden.');
+    await q(sb.auth.updateUser({password:f.a.value,data:{temporal:false}}));await lista()})};
 }
 async function lista(){
   const rs=await q(sb.from('renditions').select('*,persona:profiles!renditions_user_id_fkey(full_name),centro:cost_centers!renditions_cost_center_id_fkey(name)').order('created_at',{ascending:false}).limit(200));
+  const porAprobar=rs.filter(r=>yo.role==='admin'&&r.status==='submitted'&&r.user_id!==yo.id);
+  const ficha=r=>`<button class="card" data-id="${esc(r.id)}"><div class="row"><strong>${esc(r.reason||'Sin motivo')}</strong><span class="amt">${clp(r.total_amount)}</span></div>
+  <div class="row mut"><span>${esc(r.persona?.full_name||'')} · ${esc(r.centro?.name||'Sin centro')} · ${fecha(r.created_at)}</span>${tag(r.status)}</div></button>`;
   app.innerHTML=`<button class="btn big" id="scan">Escanear documento</button><button class="btn sec" id="nueva">Nueva rendición sin documento</button><h2>Rendiciones</h2>`+
-  (rs.length?rs.map(r=>`<button class="card" data-id="${esc(r.id)}"><div class="row"><strong>${esc(r.reason||'Sin motivo')}</strong><span class="amt">${clp(r.total_amount)}</span></div>
-  <div class="row mut"><span>${esc(r.persona?.full_name||'')} · ${esc(r.centro?.name||'Sin centro')} · ${fecha(r.created_at)}</span>${tag(r.status)}</div></button>`).join('')
-  :'<p class="mut">Todavía no hay rendiciones. Escanea tu primera boleta.</p>');
+  (rs.length?(porAprobar.length?`<h3>Por aprobar (${porAprobar.length})</h3>${porAprobar.map(ficha).join('')}<h3>Las demás</h3>`:'')+rs.filter(r=>!porAprobar.includes(r)).map(ficha).join('')
+  :'<p class="mut">Todavía no hay rendiciones. Escanea tu primera boleta.</p>')+'<button class="link" id="clave">Cambiar mi clave</button>';
+  $('#clave').onclick=()=>cambiarClave(false);
   $('#scan').onclick=()=>escanear();
   $('#nueva').onclick=e=>accion(e.target,nueva);
   app.querySelectorAll('[data-id]').forEach(b=>b.onclick=()=>accion(b,()=>detalle(b.dataset.id)));
@@ -120,7 +137,7 @@ async function detalle(id){
     q(sb.from('documents').select('*').eq('rendition_id',id).order('created_at')),
     q(sb.from('approvals').select('*').eq('rendition_id',id).order('created_at',{ascending:false}))]);
   actual=r;
-  const mia=r.user_id===yo.id, edita=mia&&r.status==='draft', revisa=yo.role==='admin'&&r.status==='submitted';
+  const mia=r.user_id===yo.id, edita=mia&&r.status==='draft', revisa=yo.role==='admin'&&r.status==='submitted'&&!mia;
   app.innerHTML=`<button class="link" id="v">← Volver</button><h2>${esc(r.reason||'Sin motivo')}</h2>
   <div class="card"><div class="row"><span class="amt">${clp(r.total_amount)}</span>${tag(r.status)}</div>
   <div class="mut">${esc(TIPO[r.type]||r.type)} · ${esc(r.centro?.name||'Sin centro')}<br>${esc(r.persona?.full_name||'')} · ${fecha(r.created_at)}</div></div>
@@ -131,6 +148,7 @@ async function detalle(id){
   ${d.image_path?`<button class="link" data-foto="${esc(d.image_path)}">Ver foto</button>`:''}${edita?`<button class="link" data-ed="${esc(d.id)}">Editar</button><button class="link" data-del="${esc(d.id)}">Eliminar</button>`:''}</div>`).join('')||'<p class="mut">Sin documentos todavía.</p>'}
   ${edita?`<button class="btn sec" id="add">Escanear documento</button><button class="btn sec" id="man">Ingresar a mano</button><button class="btn" id="env" ${ds.length?'':'disabled'}>Enviar a aprobación</button>`:''}
   ${mia&&r.status==='rejected'?'<button class="btn" id="corr">Corregir y reenviar</button>':''}
+  ${mia&&r.status==='submitted'?'<p class="nota">Enviada. Debe revisarla un aprobador distinto de ti.</p>':''}
   ${revisa?`<h3>Revisión</h3><label>Comentario (obligatorio si rechazas)<textarea id="com" rows="3"></textarea></label><button class="btn" id="ok">Aprobar</button><button class="btn bad" id="no">Rechazar</button>`:''}`;
   $('#v').onclick=()=>accion(null,lista);
   const on=(s,fn)=>{const b=$(s);if(b)b.onclick=()=>accion(b,fn)};
@@ -315,6 +333,53 @@ async function documento(rid,lec,doc){
       if(url)URL.revokeObjectURL(url);
       await sumar(id);await detalle(id)})};
 }
+/* ---------- Equipo ---------- */
+async function pedirEquipo(body){
+  const {data,error:e}=await sb.functions.invoke('equipo',{body});
+  if(!e)return data;
+  const d=await e.context?.json?.().catch(()=>null);
+  throw new Error(d?.error||'No responde la función "equipo". Revisa que esté creada en Supabase con ese nombre.');
+}
+function leerPersonas(t){
+  return t.split('\n').map(x=>x.trim()).filter(Boolean).map(l=>{
+    const email=l.match(/[^\s,;<>]+@[^\s,;<>]+/)?.[0]||'';
+    return {email,nombre:l.replace(email,'').replace(/[,;<>\t]+/g,' ').replace(/\s+/g,' ').trim(),linea:l};
+  });
+}
+function mostrarClaves(rs){
+  const ok=rs.filter(r=>r.clave),mal=rs.filter(r=>r.error);
+  const msj=r=>`Hola ${r.nombre}. Ya tienes acceso a NOVOTIC Rendiciones:\n${location.origin+location.pathname}\nCorreo: ${r.email}\nClave temporal: ${r.clave}\nAl entrar te pedirá crear tu propia clave.`;
+  app.innerHTML=`<h2>Claves temporales</h2>
+  ${ok.length?'<p class="nota">Envíale a cada persona solo su mensaje. Estas claves no se vuelven a mostrar.</p>':''}
+  ${ok.map((r,i)=>`<div class="card"><strong>${esc(r.nombre)}</strong><div class="mut">${esc(r.email)}</div><div>Clave: <code>${esc(r.clave)}</code></div><button class="link" data-c="${i}">Copiar mensaje</button></div>`).join('')}
+  ${mal.map(r=>`<div class="card"><strong>${esc(r.nombre||r.email||'Sin datos')}</strong><div class="err">${esc(r.error)}</div></div>`).join('')}
+  <button class="btn" id="fin">Listo</button>`;
+  app.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>accion(null,async()=>{await navigator.clipboard.writeText(msj(ok[b.dataset.c]));b.textContent='Copiado'}));
+  $('#fin').onclick=()=>{if(!ok.length||confirm('¿Ya enviaste las claves? No se volverán a mostrar.'))accion(null,equipo)};
+}
+async function equipo(){
+  const ps=await q(sb.from('profiles').select('*').eq('company_id',yo.company_id).order('full_name'));
+  const n=ps.filter(p=>p.active&&p.role==='admin').length;
+  app.innerHTML=`<button class="link" id="v">← Volver</button><h2>Equipo</h2>
+  <form id="f"><label>Agregar personas: una por línea, nombre y correo<textarea name="t" rows="4" required placeholder="Ana Rojas, ana@empresa.cl"></textarea></label>
+  <label>Entran como<select name="rol"><option value="worker">Trabajador: rinde sus gastos</option><option value="admin">Aprobador: además revisa los del equipo</option></select></label>
+  <button class="btn">Crear cuentas</button></form>
+  <h3>${ps.length} personas, ${n} ${n===1?'aprobador':'aprobadores'}</h3>
+  ${ps.map(p=>`<div class="card"><div class="row"><strong>${esc(p.full_name||'Sin nombre')}</strong><span class="tag ${p.active?p.role==='admin'?'approved':'draft':'rejected'}">${p.active?p.role==='admin'?'Aprobador':'Trabajador':'Desactivado'}</span></div>
+  <div class="mut">${esc(p.email||'')}</div>${p.id===yo.id?'<div class="mut">Tú administras el equipo</div>':`<div>${p.active?`<button class="link" data-a="rol" data-i="${esc(p.id)}">${p.role==='admin'?'Quitar aprobador':'Hacer aprobador'}</button><button class="link" data-a="clave" data-i="${esc(p.id)}">Nueva clave</button>`:''}<button class="link" data-a="activo" data-i="${esc(p.id)}">${p.active?'Desactivar':'Reactivar'}</button></div>`}</div>`).join('')}`;
+  $('#v').onclick=()=>accion(null,lista);
+  $('#f').onsubmit=ev=>{ev.preventDefault();const f=ev.target.elements;accion(ev.submitter,async()=>{
+    const personas=leerPersonas(f.t.value),mala=personas.find(p=>!p.email||!p.nombre);
+    if(mala)throw new Error(`Falta el nombre o el correo en: "${mala.linea}"`);
+    if(!confirm(`¿Crear ${personas.length} ${personas.length===1?'cuenta':'cuentas'} como ${f.rol.value==='admin'?'APROBADOR':'trabajador'}?`))return;
+    mostrarClaves((await pedirEquipo({accion:'crear',rol:f.rol.value,personas:personas.map(({nombre,email})=>({nombre,email}))})).resultados)})};
+  app.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>accion(b,async()=>{
+    const p=ps.find(x=>x.id===b.dataset.i),a=b.dataset.a;
+    if(!confirm(`${b.textContent}: ${p.full_name}. ¿Continuar?`))return;
+    const r=await pedirEquipo({accion:a,id:p.id,...(a==='rol'&&{rol:p.role==='admin'?'worker':'admin'}),...(a==='activo'&&{activo:!p.active})});
+    if(a==='clave')mostrarClaves(r.resultados);else await equipo()}));
+}
+$('#equipo').onclick=()=>accion(null,equipo);
 $('#salir').onclick=()=>accion(null,async()=>{await sb.auth.signOut();login()});
 if(window.supabase){sb=supabase.createClient(SB_URL,SB_KEY);accion(null,inicio)}
 else app.textContent='No se pudo cargar la app. Revisa tu conexión y recarga la página.';
