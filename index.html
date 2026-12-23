@@ -20,6 +20,7 @@ label{display:block;font-size:14px;margin:0 0 12px;color:var(--mut)}
 input,select,textarea{display:block;width:100%;margin-top:4px;padding:11px;font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:9px}
 .btn{font:inherit;font-weight:600;border:1px solid var(--ac);background:var(--ac);color:var(--actx);border-radius:9px;padding:12px 16px;min-height:46px;width:100%;margin-bottom:10px;cursor:pointer}
 .btn.sec{background:transparent;color:var(--ac)}.btn.bad{background:transparent;color:var(--bad);border-color:var(--bad)}
+.link+.link{margin-left:20px}
 .link{background:none;border:0;color:var(--ac);font:inherit;padding:10px 0;cursor:pointer}
 button:disabled{opacity:.5}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -127,7 +128,7 @@ async function detalle(id){
   <h3>Documentos (${ds.length})</h3>
   ${ds.map(d=>`<div class="card"><div class="row"><strong>${esc(d.supplier_name||'Sin proveedor')}</strong><span class="amt">${clp(d.total_amount)}</span></div>
   <div class="mut">${esc(DOC[d.document_type]||d.document_type||'')} ${d.folio?'N° '+esc(d.folio):''} · ${fecha(d.issue_date)}${d.supplier_rut?' · '+esc(d.supplier_rut):''}</div>
-  ${d.image_path?`<button class="link" data-foto="${esc(d.image_path)}">Ver foto</button> `:''}${edita?`<button class="link" data-del="${esc(d.id)}">Eliminar</button>`:''}</div>`).join('')||'<p class="mut">Sin documentos todavía.</p>'}
+  ${d.image_path?`<button class="link" data-foto="${esc(d.image_path)}">Ver foto</button>`:''}${edita?`<button class="link" data-ed="${esc(d.id)}">Editar</button><button class="link" data-del="${esc(d.id)}">Eliminar</button>`:''}</div>`).join('')||'<p class="mut">Sin documentos todavía.</p>'}
   ${edita?`<button class="btn sec" id="add">Escanear documento</button><button class="btn sec" id="man">Ingresar a mano</button><button class="btn" id="env" ${ds.length?'':'disabled'}>Enviar a aprobación</button>`:''}
   ${mia&&r.status==='rejected'?'<button class="btn" id="corr">Corregir y reenviar</button>':''}
   ${revisa?`<h3>Revisión</h3><label>Comentario (obligatorio si rechazas)<textarea id="com" rows="3"></textarea></label><button class="btn" id="ok">Aprobar</button><button class="btn bad" id="no">Rechazar</button>`:''}`;
@@ -135,6 +136,7 @@ async function detalle(id){
   const on=(s,fn)=>{const b=$(s);if(b)b.onclick=()=>accion(b,fn)};
   const add=$('#add');if(add)add.onclick=()=>escanear(id);
   on('#man',()=>documento(id));
+  app.querySelectorAll('[data-ed]').forEach(b=>b.onclick=()=>accion(b,()=>documento(id,null,ds.find(d=>d.id===b.dataset.ed))));
   app.querySelectorAll('[data-foto]').forEach(b=>b.onclick=()=>accion(b,async()=>{
     const {signedUrl}=await q(sb.storage.from('documentos').createSignedUrl(b.dataset.foto,600));
     const i=new Image();i.className='foto';i.alt='Foto del documento';i.src=signedUrl;b.replaceWith(i)}));
@@ -253,20 +255,22 @@ async function procesar(file,rid){
 }
 
 /* ---------- Formulario del documento ---------- */
-async function documento(rid,lec){
-  const d=lec?.d||{},url=lec&&URL.createObjectURL(lec.foto);
+async function documento(rid,lec,doc){
+  const d=doc||lec?.d||{},url=lec&&URL.createObjectURL(lec.foto);
   const [bs,cc]=rid?[[],[]]:await Promise.all([
     q(sb.from('renditions').select('id,reason').eq('user_id',yo.id).eq('status','draft').order('created_at',{ascending:false})),
     q(sb.from('cost_centers').select('id,name').eq('active',true).order('name'))]);
+  const foto=doc?.image_path?(await sb.storage.from('documentos').createSignedUrl(doc.image_path,600)).data?.signedUrl:null;
   const v=k=>esc(d[k]??''),falta=k=>lec&&(!d[k]||k==='total_amount'&&lec.origen==='texto')?' class="falta"':'';
   const nota=!lec?'':{timbre:'Datos leídos del timbre electrónico. Confirma y guarda.',texto:'No se encontró el timbre, así que los datos se leyeron del texto y pueden tener errores. Revisa todo contra la foto, sobre todo el total.',nada:'No se pudo leer el documento. Completa los datos mirando la foto, o repítela con más luz y sin arrugas.'}[lec.origen];
-  app.innerHTML=`<button class="link" id="v">← Volver</button><h2>${lec?'Revisa los datos':'Agregar documento'}</h2>
+  app.innerHTML=`<button class="link" id="v">← Volver</button><h2>${doc?'Editar documento':lec?'Revisa los datos':'Agregar documento'}</h2>
+  ${foto?`<img class="foto" src="${esc(foto)}" alt="Foto del documento">`:''}
   ${lec?`<img class="foto" src="${url}" alt="Foto del documento"><p class="nota">${nota}${d.aviso?`<br><strong class="err">${esc(d.aviso)}</strong>`:''}</p><button class="btn sec" id="otra">Repetir foto</button>`:''}
   <form id="f">
   <label>Proveedor<input name="supplier_name" required value="${v('supplier_name')}"${falta('supplier_name')}></label>
   <label>RUT proveedor<input name="supplier_rut" placeholder="76.123.456-7" value="${v('supplier_rut')}"${falta('supplier_rut')}></label>
   <label>Tipo<select name="document_type">${Object.entries(DOC).map(([k,t])=>`<option value="${k}"${k===d.document_type?' selected':''}>${t}</option>`).join('')}</select></label>
-  <div class="two"><label>Folio<input name="folio" inputmode="numeric" value="${v('folio')}"${falta('folio')}></label><label>Fecha<input name="issue_date" type="date" required value="${lec?v('issue_date'):hoy()}"${falta('issue_date')}></label></div>
+  <div class="two"><label>Folio<input name="folio" inputmode="numeric" value="${v('folio')}"${falta('folio')}></label><label>Fecha<input name="issue_date" type="date" required value="${lec||doc?v('issue_date'):hoy()}"${falta('issue_date')}></label></div>
   <label>Total<input name="total_amount" type="number" inputmode="numeric" min="1" step="1" required value="${v('total_amount')}"${falta('total_amount')}></label>
   <div class="two"><label>Neto<input name="net_amount" type="number" inputmode="numeric" min="0" step="1" required></label><label>IVA<input name="iva_amount" type="number" inputmode="numeric" min="0" step="1" required></label></div>
   <p class="mut">Neto e IVA se calculan solos con 19%. Corrígelos si el documento dice otra cosa.</p>
@@ -274,9 +278,10 @@ async function documento(rid,lec){
   <div id="nr"><label>Motivo<input id="mot" maxlength="200" placeholder="Visita a cliente"></label>
   <label>Tipo de rendición<select id="tip">${Object.entries(TIPO).map(([k,t])=>`<option value="${k}">${t}</option>`).join('')}</select></label>
   <label>Centro de costo<select id="cen"><option value="">Elige uno</option>${cc.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label></div>`}
-  <button class="btn">Guardar documento</button></form>`;
+  <button class="btn">${doc?'Guardar cambios':'Guardar documento'}</button></form>`;
   const f=$('#f').elements,calc=()=>{const t=Number(f.total_amount.value)||0,af=['boleta','factura'].includes(f.document_type.value),n=af?Math.round(t/1.19):t;f.net_amount.value=t?n:'';f.iva_amount.value=t?t-n:''};
-  calc();f.total_amount.oninput=calc;f.document_type.onchange=calc;
+  if(doc){f.net_amount.value=doc.net_amount??'';f.iva_amount.value=doc.iva_amount??''}else calc();
+  f.total_amount.oninput=calc;f.document_type.onchange=calc;
   f.supplier_rut.onblur=()=>{if(f.supplier_rut.value)f.supplier_rut.value=rutFmt(f.supplier_rut.value)};
   app.querySelectorAll('.falta').forEach(e=>e.addEventListener('input',()=>e.classList.remove('falta')));
   if(!rid){const x=()=>{const n=!$('#rend').value;$('#nr').hidden=!n;$('#mot').required=$('#cen').required=n};x();$('#rend').onchange=x}
@@ -290,8 +295,13 @@ async function documento(rid,lec){
       if(x.supplier_rut&&!rutOk(x.supplier_rut))throw new Error('El RUT no es válido. Revísalo.');
       if(x.net_amount+x.iva_amount!==x.total_amount&&!confirm('Neto más IVA no suma el total. ¿Guardar igual?'))return;
       if(x.supplier_rut&&x.folio&&!ok){
-        const r=await q(sb.from('documents').select('id').eq('supplier_rut',x.supplier_rut).eq('folio',x.folio).eq('document_type',x.document_type).limit(1));
-        if(r.length&&!confirm('Este documento ya fue rendido (mismo RUT y folio). ¿Guardar igual?'))return;ok=true;
+        const r=await q(sb.from('documents').select('id').eq('supplier_rut',x.supplier_rut).eq('folio',x.folio).eq('document_type',x.document_type).limit(2));
+        if(r.some(y=>y.id!==doc?.id)&&!confirm('Este documento ya fue rendido (mismo RUT y folio). ¿Guardar igual?'))return;ok=true;
+      }
+      if(doc){
+        const y=await q(sb.from('documents').update(x).eq('id',doc.id).select('id'));
+        if(!y.length)throw new Error('No se pudo guardar. La rendición ya no está en borrador.');
+        await sumar(rid);return detalle(rid);
       }
       let id=rid||$('#rend').value;
       if(!id){
