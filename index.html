@@ -104,7 +104,8 @@ async function lista(){
   <div class="row mut"><span>${esc(r.persona?.full_name||'')} · ${esc(r.centro?.name||'Sin centro')} · ${fecha(r.created_at)}</span>${tag(r.status)}</div></button>`;
   app.innerHTML=`<button class="btn big" id="scan">Escanear documento</button><button class="btn sec" id="nueva">Nueva rendición sin documento</button><h2>Rendiciones</h2>`+
   (rs.length?(porAprobar.length?`<h3>Por aprobar (${porAprobar.length})</h3>${porAprobar.map(ficha).join('')}<h3>Las demás</h3>`:'')+rs.filter(r=>!porAprobar.includes(r)).map(ficha).join('')
-  :'<p class="mut">Todavía no hay rendiciones. Escanea tu primera boleta.</p>')+'<button class="link" id="clave">Cambiar mi clave</button>';
+  :'<p class="mut">Todavía no hay rendiciones. Escanea tu primera boleta.</p>')+(yo.role==='admin'?'<button class="btn sec" id="xls">Exportar a Excel</button>':'')+'<button class="link" id="clave">Cambiar mi clave</button>';
+  if($('#xls'))$('#xls').onclick=e=>accion(e.target,exportar);
   $('#clave').onclick=()=>cambiarClave(false);
   $('#scan').onclick=()=>escanear();
   $('#nueva').onclick=e=>accion(e.target,nueva);
@@ -148,12 +149,14 @@ async function detalle(id){
   ${d.image_path?`<button class="link" data-foto="${esc(d.image_path)}">Ver foto</button>`:''}${edita?`<button class="link" data-ed="${esc(d.id)}">Editar</button><button class="link" data-del="${esc(d.id)}">Eliminar</button>`:''}</div>`).join('')||'<p class="mut">Sin documentos todavía.</p>'}
   ${edita?`<button class="btn sec" id="add">Escanear documento</button><button class="btn sec" id="man">Ingresar a mano</button><button class="btn" id="env" ${ds.length?'':'disabled'}>Enviar a aprobación</button>`:''}
   ${mia&&r.status==='rejected'?'<button class="btn" id="corr">Corregir y reenviar</button>':''}
+  ${ds.length?'<button class="btn sec" id="xr">Descargar Excel</button>':''}
   ${mia&&r.status==='submitted'?'<p class="nota">Enviada. Debe revisarla un aprobador distinto de ti.</p>':''}
   ${revisa?`<h3>Revisión</h3><label>Comentario (obligatorio si rechazas)<textarea id="com" rows="3"></textarea></label><button class="btn" id="ok">Aprobar</button><button class="btn bad" id="no">Rechazar</button>`:''}`;
   $('#v').onclick=()=>accion(null,lista);
   const on=(s,fn)=>{const b=$(s);if(b)b.onclick=()=>accion(b,fn)};
   const add=$('#add');if(add)add.onclick=()=>escanear(id);
   on('#man',()=>documento(id));
+  on('#xr',async()=>entregar(await hacerExcel(await traerDocs(id)),`Rendicion ${r.reason||''} ${isoLocal(r.created_at)}`,()=>detalle(id)));
   app.querySelectorAll('[data-ed]').forEach(b=>b.onclick=()=>accion(b,()=>documento(id,null,ds.find(d=>d.id===b.dataset.ed))));
   app.querySelectorAll('[data-foto]').forEach(b=>b.onclick=()=>accion(b,async()=>{
     const {signedUrl}=await q(sb.storage.from('documentos').createSignedUrl(b.dataset.foto,600));
@@ -333,6 +336,68 @@ async function documento(rid,lec,doc){
       if(url)URL.revokeObjectURL(url);
       await sumar(id);await detalle(id)})};
 }
+/* ---------- Excel ---------- */
+const isoLocal=d=>new Date(d).toLocaleDateString('sv-SE');
+async function traerDocs(rid){
+  const todo=[],n=1000;
+  for(let i=0;;i+=n){
+    let c=sb.from('documents').select('*,r:renditions!documents_rendition_id_fkey(id,reason,type,status,created_at,cost_center_id,persona:profiles!renditions_user_id_fkey(full_name),centro:cost_centers!renditions_cost_center_id_fkey(name),approvals!approvals_rendition_id_fkey(action,created_at,quien:profiles!approvals_reviewer_id_fkey(full_name)))');
+    if(rid)c=c.eq('rendition_id',rid);
+    const x=await q(c.order('created_at').order('id').range(i,i+n-1));
+    todo.push(...x);if(x.length<n)break;
+  }
+  return todo.filter(d=>d.r).map(d=>{
+    const ult=[...d.r.approvals||[]].sort((a,b)=>a.created_at<b.created_at?1:-1)[0];
+    return {...d,rev:ult&&ult.action===d.r.status?ult:null};
+  });
+}
+async function hacerExcel(ds){
+  await cargar('https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js');
+  const wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Documentos',{views:[{state:'frozen',ySplit:1}],pageSetup:{orientation:'landscape',fitToPage:true,fitToWidth:1,fitToHeight:0}});
+  const f=v=>v?new Date(v.slice(0,10)+'T00:00:00Z'):null,cl='#,##0',dt='dd-mm-yyyy';
+  ws.columns=[['Rendición',26],['Persona',22],['Centro de costo',18],['Tipo de rendición',16],['Estado',12],['Documento',15],['Folio',12],['Fecha documento',16,dt],['Proveedor',30],['RUT proveedor',15],['Neto',13,cl],['IVA',13,cl],['Total',13,cl],['Revisada por',22],['Fecha revisión',15,dt]]
+    .map(([header,width,numFmt])=>({header,width,style:numFmt?{numFmt}:{}}));
+  for(const d of ds)ws.addRow([d.r.reason||'',d.r.persona?.full_name||'',d.r.centro?.name||'',TIPO[d.r.type]||d.r.type,EST[d.r.status]||d.r.status,DOC[d.document_type]||d.document_type||'',d.folio||'',f(d.issue_date),d.supplier_name||'',d.supplier_rut||'',Number(d.net_amount)||0,Number(d.iva_amount)||0,Number(d.total_amount)||0,d.rev?.quien?.full_name||'',d.rev?f(isoLocal(d.rev.created_at)):null]);
+  const n=ds.length+1,suma=k=>ds.reduce((a,d)=>a+(Number(d[k])||0),0);
+  const t=ws.addRow(['Total']);
+  [['K','net_amount'],['L','iva_amount'],['M','total_amount']].forEach(([c,k])=>ws.getCell(c+t.number).value={formula:`SUBTOTAL(109,${c}2:${c}${n})`,result:suma(k)});
+  t.font={bold:true};t.eachCell({includeEmpty:true},c=>{c.border={top:{style:'thin'}}});
+  ws.getRow(1).eachCell(c=>{c.font={bold:true,color:{argb:'FFFFFFFF'}};c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF0B6B4F'}};c.alignment={vertical:'middle'}});
+  ws.autoFilter={from:'A1',to:{row:n,column:15}};
+  return {buf:await wb.xlsx.writeBuffer(),n:ds.length,total:suma('total_amount')};
+}
+function entregar(x,nombre,volver){
+  const archivo=nombre.replace(/[^\p{L}\p{N} ._-]+/gu,'').replace(/\s+/g,' ').trim().slice(0,80)+'.xlsx';
+  const file=new File([x.buf],archivo,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),url=URL.createObjectURL(file);
+  app.innerHTML=`<h2>Excel listo</h2><div class="card"><strong>${esc(archivo)}</strong><div class="mut">${x.n} ${x.n===1?'documento':'documentos'} por ${clp(x.total)}</div></div>
+  ${navigator.canShare?.({files:[file]})?'<button class="btn" id="comp">Compartir o guardar</button>':''}
+  <a class="btn sec" id="baja" style="display:block;text-align:center;text-decoration:none" href="${url}" download="${esc(archivo)}">Descargar</a>
+  <button class="link" id="v">← Volver</button>`;
+  if($('#comp'))$('#comp').onclick=()=>accion(null,async()=>{try{await navigator.share({files:[file]})}catch(e){if(e.name!=='AbortError')throw e}});
+  $('#v').onclick=()=>{URL.revokeObjectURL(url);accion(null,volver)};
+}
+async function exportar(){
+  const cc=await q(sb.from('cost_centers').select('id,name').order('name')),h=new Date();
+  app.innerHTML=`<button class="link" id="v">← Volver</button><h2>Exportar a Excel</h2><form id="f">
+  <label>Estado<select name="est"><option value="approved">Solo aprobadas</option><option value="">Todas</option>${['submitted','draft','rejected'].map(k=>`<option value="${k}">${EST[k]}</option>`).join('')}</select></label>
+  <label>Filtrar fechas por<select name="campo"><option value="rev">Fecha de revisión</option><option value="doc">Fecha del documento</option></select></label>
+  <div class="two"><label>Desde<input name="a" type="date" value="${isoLocal(new Date(h.getFullYear(),h.getMonth(),1))}"></label><label>Hasta<input name="b" type="date" value="${hoy()}"></label></div>
+  <label>Centro de costo<select name="cen"><option value="">Todos</option>${cc.map(c=>`<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></label>
+  <p class="mut">Deja las fechas vacías para incluir todo.</p>
+  <button class="btn">Generar Excel</button></form>`;
+  const f=$('#f').elements;
+  const rev=()=>{const no=['submitted','draft',''].includes(f.est.value);f.campo.options[0].disabled=no;if(no)f.campo.value='doc'};f.est.onchange=rev;
+  $('#v').onclick=()=>accion(null,lista);
+  $('#f').onsubmit=ev=>{ev.preventDefault();accion(ev.submitter,async()=>{
+    const a=f.a.value,b=f.b.value;if(a&&b&&a>b)throw new Error('La fecha "Desde" es posterior a "Hasta".');
+    const ds=(await traerDocs()).filter(d=>{
+      const x=f.campo.value==='rev'?d.rev&&isoLocal(d.rev.created_at):d.issue_date;
+      return (!f.est.value||d.r.status===f.est.value)&&(!f.cen.value||d.r.cost_center_id===f.cen.value)&&(!a||x&&x>=a)&&(!b||x&&x<=b);
+    });
+    if(!ds.length)throw new Error('No hay documentos con esos filtros.');
+    entregar(await hacerExcel(ds),`Rendiciones ${a||'inicio'} a ${b||hoy()}`,exportar)})};
+}
+
 /* ---------- Equipo ---------- */
 async function pedirEquipo(body){
   const {data,error:e}=await sb.functions.invoke('equipo',{body});
